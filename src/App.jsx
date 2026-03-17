@@ -17,41 +17,16 @@ const WHY_LIST = [
   { title: "Right in front of you", desc: "See your top three picks the moment you're done." },
 ];
 
-// ── Claude API ────────────────────────────────────────────────────────────────
+// ── Recommendations API ───────────────────────────────────────────────────────
 async function fetchRecommendations(transcript, ridePurpose) {
-  const prompt = `You are VeloFrank, an NZ ebike recommendation engine. Based on this conversation transcript from a voice call, recommend exactly 3 ebikes available in New Zealand.
-
-Ride purpose selected: ${ridePurpose}
-
-Conversation transcript:
-${transcript || "No transcript available — use ride purpose and general NZ senior rider context."}
-
-Return ONLY a JSON array with exactly 3 objects. No markdown, no explanation, just the raw JSON array.
-
-Each object must have:
-- "rank": number (1, 2, or 3)
-- "name": string (brand + model, e.g. "Smartmotion Xcity Neo")
-- "price": string (NZD, e.g. "$3,499")
-- "why": string (2 sentences max — specific to what was discussed in the call. Why this bike suits THIS person.)
-- "storeUrl": string (a real NZ retailer URL for this bike, e.g. "https://www.evo.co.nz" or "https://www.electrifynz.co.nz")
-- "storeName": string (retailer name, e.g. "Evo Cycles")
-- "imageUrl": string (use "https://placehold.co/400x260/EDF4EE/4E7A52?text=" followed by the url-encoded bike name)
-
-Focus on bikes actually sold in NZ. Favour step-through frames, mid-drive motors, hydraulic disc brakes for a 60+ rider unless the transcript suggests otherwise.`;
-
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+  const res = await fetch("/api/recommend", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 1000,
-      messages: [{ role: "user", content: prompt }],
-    }),
+    body: JSON.stringify({ transcript, ridePurpose }),
   });
   const data = await res.json();
-  const text = data.content?.map(b => b.text || "").join("") || "[]";
-  const clean = text.replace(/```json|```/g, "").trim();
-  return JSON.parse(clean);
+  if (!data.picks) throw new Error("No picks returned");
+  return data.picks;
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
@@ -62,8 +37,10 @@ export default function App() {
   const [email, setEmail]           = useState("");
   const [picks, setPicks]           = useState([]);
   const [loading, setLoading]       = useState(false);
+  const [currentCaption, setCurrentCaption] = useState("");
   const convRef                     = useRef(null);
   const transcriptRef               = useRef("");
+  const captionTimerRef             = useRef(null);
 
   const bikeType = BIKE_TYPES.find(b => b.id === selected);
 
@@ -85,6 +62,12 @@ export default function App() {
         onMessage:    (msg) => {
           if (msg.type === "transcript") {
             transcriptRef.current += " " + (msg.message || "");
+          }
+          // Show agent speech as live caption
+          if (msg.source === "ai" && msg.message) {
+            setCurrentCaption(msg.message);
+            clearTimeout(captionTimerRef.current);
+            captionTimerRef.current = setTimeout(() => setCurrentCaption(""), 4000);
           }
         },
         onError: () => handleCallEnd(),
@@ -141,7 +124,7 @@ export default function App() {
 
         {step === "intro"   && <IntroStep   onContinue={() => setStep("select")} />}
         {step === "select"  && <SelectStep  onSelect={id => { setSelected(id); setStep("voice"); setCallStatus("connecting"); }} />}
-        {step === "voice"   && <VoiceStep   callStatus={callStatus} onEndCall={stopConversation} />}
+        {step === "voice"   && <VoiceStep   callStatus={callStatus} onEndCall={stopConversation} caption={currentCaption} />}
         {step === "email"   && <EmailStep   email={email} setEmail={setEmail} onSubmit={handleEmailSubmit} />}
         {step === "results" && <ResultsStep picks={picks} loading={loading} email={email} />}
       </div>
@@ -198,10 +181,12 @@ function SelectStep({ onSelect }) {
 }
 
 // ── 3. VOICE ──────────────────────────────────────────────────────────────────
-function VoiceStep({ callStatus, onEndCall }) {
-  const [bars, setBars]     = useState(Array(9).fill(0.3));
-  const [fading, setFading] = useState(false);
-  const raf                 = useRef(null);
+function VoiceStep({ callStatus, onEndCall, caption }) {
+  const [bars, setBars]         = useState(Array(9).fill(0.3));
+  const [fading, setFading]     = useState(false);
+  const [visCaption, setVisCaption] = useState("");
+  const [captionVisible, setCaptionVisible] = useState(false);
+  const raf                     = useRef(null);
   const active = callStatus === "active";
   const ended  = callStatus === "ended";
 
@@ -219,6 +204,18 @@ function VoiceStep({ callStatus, onEndCall }) {
     return () => cancelAnimationFrame(raf.current);
   }, [active]);
 
+  // Fade caption in when new text arrives, fade out when cleared
+  useEffect(() => {
+    if (caption) {
+      setVisCaption(caption);
+      setCaptionVisible(true);
+    } else {
+      setCaptionVisible(false);
+      const t = setTimeout(() => setVisCaption(""), 500);
+      return () => clearTimeout(t);
+    }
+  }, [caption]);
+
   useEffect(() => { if (ended) setFading(true); }, [ended]);
   const handleEnd = () => { setFading(true); setTimeout(() => onEndCall(), 900); };
 
@@ -233,6 +230,21 @@ function VoiceStep({ callStatus, onEndCall }) {
       </div>
       <p style={s.agentName}>Remi</p>
       <p style={s.orbLabel}>{ended ? "All done" : active ? "Listening" : "Connecting…"}</p>
+
+      {/* Live caption */}
+      <div style={s.captionWrap}>
+        {visCaption && (
+          <p style={{
+            ...s.captionText,
+            opacity: captionVisible ? 1 : 0,
+            transform: captionVisible ? "translateY(0)" : "translateY(4px)",
+            transition: "opacity 0.4s ease, transform 0.4s ease",
+          }}>
+            {visCaption}
+          </p>
+        )}
+      </div>
+
       {ended  && <p style={s.endNudge}>Finding your picks now.</p>}
       {(active || ended) && <button style={s.endCallBtn} onClick={handleEnd}>End call</button>}
     </div>
@@ -375,6 +387,9 @@ const s = {
   orbLabel:  { fontSize: 13, color: "#9A8E82", marginBottom: 20 },
   endNudge:  { fontSize: 12, color: "#7A9E7E", fontWeight: 500, marginBottom: 10 },
   endCallBtn:{ background: "#FEF2F2", color: "#B91C1C", border: "1px solid #FECACA", borderRadius: 100, padding: "10px 28px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: SANS, marginBottom: 8, transition: "background 0.1s" },
+
+  captionWrap: { minHeight: 72, width: "100%", maxWidth: 340, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 4, padding: "0 8px" },
+  captionText: { fontFamily: SERIF, fontSize: 15, color: "#2C2416", lineHeight: 1.6, textAlign: "center", margin: 0, letterSpacing: "-0.01em" },
 
   pillDark: { background: "#1C1A14", color: "#FAF5EE", border: "none", borderRadius: 100, padding: "14px 0", width: "100%", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: SANS, letterSpacing: "-0.01em", marginBottom: 0, transition: "background 0.15s" },
   input:    { border: "1px solid #E0D8CE", borderRadius: 8, padding: "12px 14px", fontSize: 14, color: "#1C1A14", fontFamily: SANS, background: "#FDFAF6", width: "100%", marginBottom: 12, outline: "none", boxSizing: "border-box" },
