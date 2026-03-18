@@ -37,7 +37,7 @@ export default function App() {
   const [email, setEmail]           = useState("");
   const [picks, setPicks]           = useState([]);
   const [loading, setLoading]       = useState(false);
-  const [currentCaption, setCurrentCaption] = useState("");
+  const [messages, setMessages]     = useState([]);
   const convRef                     = useRef(null);
   const transcriptRef               = useRef("");
   const captionTimerRef             = useRef(null);
@@ -54,21 +54,20 @@ export default function App() {
       const { Conversation } = await import("@11labs/client");
       await navigator.mediaDevices.getUserMedia({ audio: true });
       transcriptRef.current = "";
+      setMessages([]);
       const conv = await Conversation.startSession({
         agentId: AGENT_ID,
         dynamicVariables: { ride_purpose: agentText },
         onConnect:    () => setCallStatus("active"),
         onDisconnect: () => handleCallEnd(),
         onMessage:    (msg) => {
-          // Capture everything into transcript for scoring
           if (msg.message) {
             transcriptRef.current += " " + msg.message;
-          }
-          // Show agent speech as live caption
-          if ((msg.source === "ai" || msg.role === "agent" || msg.type === "agent_response") && msg.message) {
-            setCurrentCaption(msg.message);
-            clearTimeout(captionTimerRef.current);
-            captionTimerRef.current = setTimeout(() => setCurrentCaption(""), 4000);
+            const isAgent = msg.source === "ai" || msg.role === "agent" || msg.type === "agent_response";
+            const isUser  = msg.source === "user" || msg.role === "user" || msg.type === "user_transcript";
+            if (isAgent || isUser) {
+              setMessages(prev => [...prev, { role: isAgent ? "agent" : "user", text: msg.message, id: Date.now() + Math.random() }]);
+            }
           }
         },
         onError: () => handleCallEnd(),
@@ -125,7 +124,7 @@ export default function App() {
 
         {step === "intro"   && <IntroStep   onContinue={() => setStep("select")} />}
         {step === "select"  && <SelectStep  onSelect={id => { setSelected(id); setStep("voice"); setCallStatus("connecting"); }} />}
-        {step === "voice"   && <VoiceStep   callStatus={callStatus} onEndCall={stopConversation} caption={currentCaption} />}
+        {step === "voice"   && <VoiceStep   callStatus={callStatus} onEndCall={stopConversation} messages={messages} />}
         {step === "email"   && <EmailStep   email={email} setEmail={setEmail} onSubmit={handleEmailSubmit} />}
         {step === "results" && <ResultsStep picks={picks} loading={loading} email={email} />}
       </div>
@@ -182,72 +181,99 @@ function SelectStep({ onSelect }) {
 }
 
 // ── 3. VOICE ──────────────────────────────────────────────────────────────────
-function VoiceStep({ callStatus, onEndCall, caption }) {
-  const [bars, setBars]         = useState(Array(9).fill(0.3));
-  const [fading, setFading]     = useState(false);
-  const [visCaption, setVisCaption] = useState("");
-  const [captionVisible, setCaptionVisible] = useState(false);
-  const raf                     = useRef(null);
+function BikeWheel({ active }) {
+  const spokes = 8;
+  return (
+    <svg width="72" height="72" viewBox="0 0 72 72" style={{ display: "block" }}>
+      <style>{`
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .wheel-group { transform-origin: 36px 36px; animation: spin ${active ? "1.4s" : "6s"} linear infinite; transition: animation-duration 0.6s; }
+      `}</style>
+      <g className="wheel-group">
+        <circle cx="36" cy="36" r="32" fill="none" stroke="#7A9E7E" strokeWidth="3" />
+        <circle cx="36" cy="36" r="5"  fill="#7A9E7E" />
+        {Array.from({ length: spokes }).map((_, i) => {
+          const angle = (i * 360) / spokes;
+          const rad   = (angle * Math.PI) / 180;
+          return (
+            <line key={i}
+              x1="36" y1="36"
+              x2={36 + 27 * Math.cos(rad)}
+              y2={36 + 27 * Math.sin(rad)}
+              stroke="#7A9E7E" strokeWidth="1.5" strokeOpacity="0.6"
+            />
+          );
+        })}
+        <circle cx="36" cy="4" r="3" fill="#7A9E7E" />
+      </g>
+    </svg>
+  );
+}
+
+function CallTimer({ active }) {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setSecs(s => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  const m = String(Math.floor(secs / 60)).padStart(2, "0");
+  const s = String(secs % 60).padStart(2, "0");
+  return <span style={{ fontVariantNumeric: "tabular-nums" }}>{m}:{s}</span>;
+}
+
+function VoiceStep({ callStatus, onEndCall, messages }) {
+  const [fading, setFading] = useState(false);
+  const scrollRef           = useRef(null);
   const active = callStatus === "active";
   const ended  = callStatus === "ended";
 
+  // Auto-scroll transcript to bottom
   useEffect(() => {
-    if (active) {
-      const tick = () => {
-        setBars(p => p.map(b => b + (0.15 + Math.random() * 0.7 - b) * 0.3));
-        raf.current = requestAnimationFrame(tick);
-      };
-      raf.current = requestAnimationFrame(tick);
-    } else {
-      cancelAnimationFrame(raf.current);
-      setBars(Array(9).fill(0.2));
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-    return () => cancelAnimationFrame(raf.current);
-  }, [active]);
-
-  // Fade caption in when new text arrives, fade out when cleared
-  useEffect(() => {
-    if (caption) {
-      setVisCaption(caption);
-      setCaptionVisible(true);
-    } else {
-      setCaptionVisible(false);
-      const t = setTimeout(() => setVisCaption(""), 500);
-      return () => clearTimeout(t);
-    }
-  }, [caption]);
+  }, [messages]);
 
   useEffect(() => { if (ended) setFading(true); }, [ended]);
   const handleEnd = () => { setFading(true); setTimeout(() => onEndCall(), 900); };
 
   return (
     <div style={{ ...s.voiceBody, opacity: fading ? 0 : 1, transform: fading ? "scale(0.97)" : "scale(1)", transition: fading ? "opacity 0.9s ease, transform 0.9s ease" : "none" }}>
-      <div style={{ ...s.orb, borderColor: active ? "#7A9E7E" : ended ? "#7A9E7E" : "#E0D8CE", boxShadow: active ? "0 0 0 10px rgba(122,158,126,0.08), 0 0 36px rgba(122,158,126,0.14)" : "none" }}>
-        <div style={s.waveRow}>
-          {bars.map((h, i) => (
-            <div key={i} style={{ ...s.waveBar, height: `${Math.max(4, Math.round(h * 28))}px`, background: active ? `rgba(122,158,126,${0.3 + h * 0.6})` : ended ? "rgba(122,158,126,0.5)" : "rgba(196,168,130,0.25)", transition: active ? "height 0.07s ease" : "height 0.5s ease, background 0.5s ease" }} />
-          ))}
+
+      {/* Header row — wheel + status */}
+      <div style={s.voiceHeader}>
+        <BikeWheel active={active} />
+        <div style={s.voiceHeaderText}>
+          <p style={s.agentName}>Remi</p>
+          <p style={s.voiceStatus}>
+            {ended ? "All done — finding your picks" : active ? <>Listening · <CallTimer active={active} /></> : "Connecting…"}
+          </p>
         </div>
       </div>
-      <p style={s.agentName}>Remi</p>
-      <p style={s.orbLabel}>{ended ? "All done" : active ? "Listening" : "Connecting…"}</p>
 
-      {/* Live caption */}
-      <div style={s.captionWrap}>
-        {visCaption && (
-          <p style={{
-            ...s.captionText,
-            opacity: captionVisible ? 1 : 0,
-            transform: captionVisible ? "translateY(0)" : "translateY(4px)",
-            transition: "opacity 0.4s ease, transform 0.4s ease",
-          }}>
-            {visCaption}
+      {/* Scrollable transcript */}
+      <div ref={scrollRef} style={s.transcriptScroll}>
+        {messages.length === 0 && (
+          <p style={s.transcriptEmpty}>
+            {active ? "Remi will start talking in just a moment…" : "Connecting…"}
           </p>
         )}
+        {messages.map(m => (
+          <div key={m.id} style={{ ...s.bubble, ...(m.role === "user" ? s.bubbleUser : s.bubbleAgent) }}>
+            {m.role === "agent" && <span style={s.bubbleLabel}>REMI</span>}
+            {m.role === "user"  && <span style={{ ...s.bubbleLabel, textAlign: "right" }}>YOU</span>}
+            <p style={{ ...s.bubbleText, background: m.role === 'agent' ? '#EDF4EE' : '#F5F0E8' }}>{m.text}</p>
+          </div>
+        ))}
       </div>
 
-      {ended  && <p style={s.endNudge}>Finding your picks now.</p>}
-      {(active || ended) && <button style={s.endCallBtn} onClick={handleEnd}>End call</button>}
+      {/* Controls */}
+      {(active || ended) && (
+        <button style={s.endCallBtn} onClick={handleEnd}>
+          {ended ? "See my picks →" : "End call"}
+        </button>
+      )}
     </div>
   );
 }
@@ -377,17 +403,23 @@ const s = {
   reasonBtn:   { background: "#FDFAF6", border: "1px solid #E0D8CE", borderRadius: 8, padding: "13px 16px", fontSize: 14, color: "#3C3429", cursor: "pointer", textAlign: "left", fontFamily: SANS, transition: "border-color 0.15s, background 0.15s" },
   reasonBtnHov:{ borderColor: "#7A9E7E", background: "#F3F8F3" },
 
-  voiceBody: { padding: "40px 24px", display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" },
-  orb:       { width: 120, height: 120, borderRadius: "50%", border: "1.5px solid", display: "flex", alignItems: "center", justifyContent: "center", background: "#F5F9F5", marginBottom: 16, transition: "box-shadow 0.5s, border-color 0.5s" },
-  waveRow:   { display: "flex", alignItems: "flex-end", gap: 3, height: 28 },
-  waveBar:   { width: 3, borderRadius: 3, minHeight: 4 },
-  agentName: { fontSize: 15, fontWeight: 600, color: "#2C2416", marginBottom: 4, fontFamily: SERIF },
-  orbLabel:  { fontSize: 13, color: "#9A8E82", marginBottom: 20 },
-  endNudge:  { fontSize: 12, color: "#7A9E7E", fontWeight: 500, marginBottom: 10 },
-  endCallBtn:{ background: "#FEF2F2", color: "#B91C1C", border: "1px solid #FECACA", borderRadius: 100, padding: "10px 28px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: SANS, marginBottom: 8, transition: "background 0.1s" },
+  voiceBody: { padding: "20px 0 0", display: "flex", flexDirection: "column", alignItems: "stretch" },
 
-  captionWrap: { minHeight: 72, width: "100%", maxWidth: 340, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 4, padding: "0 8px" },
-  captionText: { fontFamily: SERIF, fontSize: 15, color: "#2C2416", lineHeight: 1.6, textAlign: "center", margin: 0, letterSpacing: "-0.01em" },
+  voiceHeader:     { display: "flex", alignItems: "center", gap: 16, padding: "0 24px 16px", borderBottom: "1px solid #EDE7DE" },
+  voiceHeaderText: { display: "flex", flexDirection: "column" },
+  agentName:       { fontFamily: SERIF, fontSize: 16, fontWeight: 600, color: "#1C1A14", margin: 0 },
+  voiceStatus:     { fontSize: 12, color: "#9A8E82", margin: 0, marginTop: 3 },
+
+  transcriptScroll: { flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: 12, minHeight: 220, maxHeight: 280 },
+  transcriptEmpty:  { fontSize: 13, color: "#C4B8A8", textAlign: "center", margin: "auto", fontStyle: "italic" },
+
+  bubble:      { display: "flex", flexDirection: "column", maxWidth: "85%" },
+  bubbleAgent: { alignSelf: "flex-start", '--bubble-bg': '#F0F5F0' },
+  bubbleUser:  { alignSelf: "flex-end", alignItems: "flex-end", '--bubble-bg': '#F5F0E8' },
+  bubbleLabel: { fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", color: "#C4B8A8", marginBottom: 3, display: "block" },
+  bubbleText:  { fontSize: 13, lineHeight: 1.6, margin: 0, padding: "10px 14px", borderRadius: 12, color: "#2C2416" },
+
+  endCallBtn: { margin: "16px 24px 24px", background: "#1C1A14", color: "#FAF5EE", border: "none", borderRadius: 100, padding: "13px 0", fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: SANS, transition: "background 0.15s" },
 
   pillDark: { background: "#1C1A14", color: "#FAF5EE", border: "none", borderRadius: 100, padding: "14px 0", width: "100%", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: SANS, letterSpacing: "-0.01em", marginBottom: 0, transition: "background 0.15s" },
   input:    { border: "1px solid #E0D8CE", borderRadius: 8, padding: "12px 14px", fontSize: 14, color: "#1C1A14", fontFamily: SANS, background: "#FDFAF6", width: "100%", marginBottom: 12, outline: "none", boxSizing: "border-box" },
