@@ -60,11 +60,12 @@ export default function App() {
         onConnect:    () => setCallStatus("active"),
         onDisconnect: () => handleCallEnd(),
         onMessage:    (msg) => {
-          if (msg.type === "transcript") {
-            transcriptRef.current += " " + (msg.message || "");
+          // Capture everything into transcript for scoring
+          if (msg.message) {
+            transcriptRef.current += " " + msg.message;
           }
           // Show agent speech as live caption
-          if (msg.source === "ai" && msg.message) {
+          if ((msg.source === "ai" || msg.role === "agent" || msg.type === "agent_response") && msg.message) {
             setCurrentCaption(msg.message);
             clearTimeout(captionTimerRef.current);
             captionTimerRef.current = setTimeout(() => setCurrentCaption(""), 4000);
@@ -257,7 +258,7 @@ function EmailStep({ email, setEmail, onSubmit }) {
   return (
     <div style={s.body}>
       <h2 style={s.serifHSm}>One last thing.</h2>
-      <p style={s.sub}>Drop your email so we can send these to you later. Your picks will show up right away.</p>
+      <p style={s.sub}>Your picks will appear right away. Drop your email to save them for later.</p>
       <input
         style={s.input}
         type="email"
@@ -291,7 +292,7 @@ function ResultsStep({ picks, loading, email }) {
   if (!picks || picks.length === 0) {
     return (
       <div style={{ ...s.body, alignItems: "center", textAlign: "center", padding: "40px 24px" }}>
-        <p style={s.sub}>Something went wrong generating your picks. Check your inbox shortly.</p>
+        <p style={s.sub}>Something went wrong. Please try again.</p>
       </div>
     );
   }
@@ -306,9 +307,6 @@ function ResultsStep({ picks, loading, email }) {
           <BikeCard key={i} pick={pick} rank={i + 1} />
         ))}
       </div>
-      {email && (
-        <p style={s.emailNote}>A copy is heading to <strong>{email}</strong>.</p>
-      )}
     </div>
   );
 }
