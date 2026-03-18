@@ -34,20 +34,35 @@ Focus on bikes actually sold in NZ. Favour step-through frames, mid-drive motors
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
+        model: "claude-haiku-4-5-20251001",
         max_tokens: 1000,
         messages: [{ role: "user", content: prompt }],
       }),
     });
 
     const data = await response.json();
+
+    console.log("Anthropic status:", response.status);
+    console.log("Anthropic response:", JSON.stringify(data).slice(0, 500));
+
+    if (data.error) {
+      console.error("Anthropic API error:", data.error);
+      return res.status(500).json({ error: data.error.message, picks: [] });
+    }
+
     const text = data.content?.map(b => b.text || "").join("") || "[]";
     const clean = text.replace(/```json|```/g, "").trim();
-    const picks = JSON.parse(clean);
+
+    let picks = [];
+    try {
+      picks = JSON.parse(clean);
+    } catch (parseErr) {
+      console.error("JSON parse error:", parseErr.message, "Raw:", text.slice(0, 300));
+    }
 
     return res.status(200).json({ picks });
   } catch (err) {
-    console.error("Anthropic error:", err);
-    return res.status(500).json({ error: "Failed to generate recommendations" });
+    console.error("Handler error:", err);
+    return res.status(500).json({ error: err.message, picks: [] });
   }
 }
